@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>AI Smart Route System</title>
+
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+<style>
+
+body { margin:0; font-family:Arial; background:#0b1220; }
+
+#top {
+    position:absolute;
+    top:0;
+    left:0;
+    right:0;
+    height:60px;
+    background:#111827;
+    display:flex;
+    gap:10px;
+    padding:10px;
+    z-index:3000;
+}
+
+input {
+    padding:8px;
+    border:none;
+    border-radius:6px;
+    width:160px;
+}
+
+button {
+    background:#2563eb;
+    color:white;
+    border:none;
+    border-radius:6px;
+    padding:8px 10px;
+}
+
+#map {
+    position:absolute;
+    top:60px;
+    bottom:0;
+    left:0;
+    right:0;
+}
+
+#panel {
+    position:absolute;
+    bottom:10px;
+    left:10px;
+    background:rgba(0,0,0,0.85);
+    color:white;
+    padding:12px;
+    border-radius:10px;
+    width:360px;
+    z-index:3000;
+}
+
+#chat {
+    position:absolute;
+    right:10px;
+    top:80px;
+    width:300px;
+    height:420px;
+    background:rgba(0,0,0,0.9);
+    display:flex;
+    flex-direction:column;
+    border-radius:10px;
+    z-index:3000;
+}
+
+#msgs {
+    flex:1;
+    overflow-y:auto;
+    padding:10px;
+    color:white;
+    font-size:13px;
+}
+
+#inputBox {
+    display:flex;
+    padding:5px;
+}
+
+#inputBox input {
+    flex:1;
+    padding:8px;
+}
+
+/* CAR */
+.car { width:35px; }
+
+</style>
+</head>
+
+<body>
+
+<div id="top">
+<input id="start" placeholder="Start city">
+<input id="end" placeholder="End city">
+<button onclick="getRoute()">Route</button>
+<button onclick="voiceAI()">🎤 Voice</button>
+</div>
+
+<div id="map"></div>
+
+<div id="panel">AI Ready 🚀</div>
+
+<div id="chat">
+<div id="msgs"></div>
+<div id="inputBox">
+<input id="msg" placeholder="Ask AI...">
+<button onclick="askAI()">Send</button>
+</div>
+</div>
+
+<script>
+
+let map = L.map('map').setView([11.0,78.0],6);
+
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+
+let routeLine, altLine, marker;
+
+let start = document.getElementById("start");
+let end = document.getElementById("end");
+let panel = document.getElementById("panel");
+let msg = document.getElementById("msg");
+let msgs = document.getElementById("msgs");
+
+let carIcon = L.icon({
+    iconUrl:"https://cdn-icons-png.flaticon.com/512/744/744465.png",
+    iconSize:[40,40]
+});
+
+/* VOICE FIX */
+let voices = [];
+speechSynthesis.onvoiceschanged = () => {
+    voices = speechSynthesis.getVoices();
+};
+
+/* SPEAK */
+function speak(text){
+    let u = new SpeechSynthesisUtterance(text);
+    if(voices.length) u.voice = voices[0];
+    speechSynthesis.cancel();
+    speechSynthesis.speak(u);
+}
+
+/* ROUTE */
+function getRoute(){
+
+fetch("/route",{
+method:"POST",
+headers:{"Content-Type":"application/json"},
+body:JSON.stringify({start:start.value,end:end.value})
+})
+.then(r=>r.json())
+.then(draw);
+}
+
+/* DRAW */
+function draw(d){
+
+if(d.error){ panel.innerHTML=d.error; return; }
+
+if(routeLine) map.removeLayer(routeLine);
+if(altLine) map.removeLayer(altLine);
+if(marker) map.removeLayer(marker);
+
+let direct = d.direct.coords.map(p=>[p[1],p[0]]);
+let alt = d.alternative.coords.map(p=>[p[1],p[0]]);
+
+/* THIN LINE */
+routeLine = L.polyline(direct,{color:"#2563eb",weight:3}).addTo(map);
+altLine = L.polyline(alt,{color:"#ef4444",weight:2,dashArray:"5,5"}).addTo(map);
+
+map.fitBounds(routeLine.getBounds());
+
+/* CAR */
+marker = L.marker(direct[0],{icon:carIcon}).addTo(map);
+
+let i=0;
+function move(){
+if(i>=direct.length) return;
+marker.setLatLng(direct[i]);
+i++;
+setTimeout(move,40);
+}
+move();
+
+/* PANEL */
+panel.innerHTML =
+`🚦 Traffic: ${d.traffic_factor}<br>
+🔵 Direct: ${d.direct.distance} km<br>
+🔴 Alt: ${d.alternative.distance} km<br>
+🏆 Best: ${d.best}`;
+
+/* AI */
+fetch("/chat",{method:"POST",
+headers:{"Content-Type":"application/json"},
+body:JSON.stringify({message:"analysis"})})
+.then(r=>r.json())
+.then(res=>{
+panel.innerHTML += "<br><br>🧠 "+res.reply;
+speak(res.reply);
+});
+}
+
+/* CHAT */
+function askAI(){
+fetch("/chat",{method:"POST",
+headers:{"Content-Type":"application/json"},
+body:JSON.stringify({message:msg.value})})
+.then(r=>r.json())
+.then(res=>{
+msgs.innerHTML += `<div>You: ${msg.value}</div><div>AI: ${res.reply}</div>`;
+speak(res.reply);
+msg.value="";
+});
+}
+
+/* VOICE */
+function voiceAI(){
+let rec = new (window.SpeechRecognition || window.webkitSpeechRecognition)();
+rec.lang="en-US";
+rec.start();
+
+rec.onresult=e=>{
+let text=e.results[0][0].transcript.toLowerCase();
+
+if(text.includes("to")){
+let p=text.split("to");
+start.value=p[0].replace("from","").trim();
+end.value=p[1].trim();
+getRoute();
+}
+};
+}
+
+</script>
+
+</body>
+</html>
